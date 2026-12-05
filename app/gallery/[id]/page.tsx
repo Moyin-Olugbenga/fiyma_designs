@@ -1,176 +1,176 @@
-"use client";
+import React from "react";
+import Link from "next/link";
+import Image from "next/image";
+import { notFound } from "next/navigation";
+import Navbar from "@/components/ui/navbar";
+import Footer from "@/components/ui/footer";
+import ProductDetail, {
+  ProductDetailData,
+} from "@/components/products/product-detail";
+import { prisma } from "@/app/lib/prisma";
+import { ProductStatus } from "@/app/generated/prisma/enums";
 
-import { useState } from 'react';
-import Link from 'next/link';
-import Image from 'next/image';
+interface GalleryItemPageProps {
+  params: Promise<{ id: string }>;
+}
 
-export default function GalleryItemPage() {
-  const [selectedSize, setSelectedSize] = useState("UK 10");
-  const [selectedColor, setSelectedColor] = useState(0);
+export default async function GalleryItemPage({
+  params,
+}: GalleryItemPageProps) {
+  const { id } = await params;
 
-  const colors = ["bg-[#911A4D]", "bg-[#2F081E]", "bg-[#CFAE9B]", "bg-[#F3E5DC]"];
-  const sizes = ["UK 8", "UK 10", "UK 12", "UK 14", "UK 16"];
+  const [dbProduct, relatedDbProducts] = await Promise.all([
+    prisma.product
+      .findFirst({
+        where: {
+          OR: [{ id }, { slug: id }],
+          status: ProductStatus.ACTIVE,
+        },
+        include: {
+          media: { orderBy: { sortOrder: "asc" } },
+          variants: { where: { isAvailable: true } },
+          customizationOptions: { orderBy: { sortOrder: "asc" } },
+          collections: { include: { collection: true } },
+        },
+      })
+      .catch(() => null),
+    prisma.product
+      .findMany({
+        where: {
+          status: ProductStatus.ACTIVE,
+          NOT: { OR: [{ id }, { slug: id }] },
+        },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          basePrice: true,
+          priceOnRequest: true,
+          media: {
+            select: { url: true, isPrimary: true },
+            orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
+            take: 1,
+          },
+          collections: {
+            select: { collection: { select: { name: true } } },
+            take: 1,
+          },
+        },
+        orderBy: [{ featured: "desc" }, { createdAt: "desc" }],
+        take: 4,
+      })
+      .catch(() => []),
+  ]);
+
+  if (!dbProduct) {
+    notFound();
+  }
+
+  const productData: ProductDetailData = {
+    id: dbProduct.id,
+    name: dbProduct.name,
+    slug: dbProduct.slug,
+    basePrice: dbProduct.basePrice != null ? Number(dbProduct.basePrice) : null,
+    priceOnRequest: dbProduct.priceOnRequest,
+    currency: dbProduct.currency || "NGN",
+    description: dbProduct.description,
+    shortDescription: dbProduct.shortDescription,
+    fabric: dbProduct.fabric,
+    careInstructions: dbProduct.careInstructions,
+    leadTimeDays: dbProduct.leadTimeDays,
+    category: dbProduct.collections[0]?.collection?.name || "Collection",
+    media: dbProduct.media.map((m) => ({
+      id: m.id,
+      url: m.url,
+      alt: m.alt,
+      isPrimary: m.isPrimary,
+    })),
+    variants: dbProduct.variants.map((v) => ({
+      id: v.id,
+      name: v.name,
+      sku: v.sku,
+      priceAdjustment: Number(v.priceAdjustment || 0),
+      attributes: v.attributes as Record<string, unknown> | null,
+      isAvailable: v.isAvailable,
+      stockQuantity: v.stockQuantity,
+    })),
+  };
 
   return (
     <div className="min-h-screen bg-fiyma-cream text-fiyma-espresso flex flex-col items-center">
       <div className="w-full bg-fiyma-cream overflow-hidden">
+        <Navbar />
 
-        {/* ================= HEADER ================= */}
-        <header className="w-full border-b border-fiyma-taupe/30 bg-fiyma-cream">
-          <div className="max-w-7xl mx-auto flex items-center justify-between px-6 md:px-16 py-4">
-            <div className="flex items-center">
-              <Link href="/" className="block relative">
-                <Image src="/logo.jpeg" alt="Fiyma Designs Logo" width={140} height={50} className="h-10 w-auto object-contain" priority />
-              </Link>
-            </div>
-            <nav className="hidden md:flex items-center gap-8 text-sm tracking-wide font-medium">
-              <Link href="/" className="hover:text-fiyma-berry transition-colors">Home</Link>
-              <Link href="/gallery" className="text-fiyma-berry font-semibold transition-colors">Gallery</Link>
-              <Link href="/about" className="hover:text-fiyma-berry transition-colors">About</Link>
-              <Link href="/contact" className="hover:text-fiyma-berry transition-colors">Contact</Link>
-            </nav>
-            <div className="flex items-center gap-4 text-fiyma-espresso">
-              <button aria-label="Search" className="hover:text-fiyma-berry">🔍</button>
-              <button aria-label="Cart" className="hover:text-fiyma-berry">🛍️</button>
-            </div>
-          </div>
-        </header>
-
-        {/* ================= BREADCRUMB ================= */}
+        {/* Breadcrumb */}
         <div className="px-6 md:px-16 pt-6 pb-2 text-xs text-fiyma-espresso/60 flex items-center gap-2">
-          <Link href="/" className="hover:text-fiyma-berry">Home</Link>
+          <Link href="/" className="hover:text-fiyma-berry transition-colors">
+            Home
+          </Link>
           <span>/</span>
-          <Link href="/gallery" className="hover:text-fiyma-berry">Gallery</Link>
+          <Link
+            href="/gallery"
+            className="hover:text-fiyma-berry transition-colors"
+          >
+            Gallery
+          </Link>
           <span>/</span>
-          <span className="text-fiyma-espresso font-medium">The Executive Edit[cite: 8]</span>
+          <span className="text-fiyma-espresso font-medium">
+            {productData.name}
+          </span>
         </div>
 
-        {/* ================= PRODUCT DETAIL SECTION ================= */}
-        <section className="px-6 md:px-16 py-8 grid grid-cols-1 lg:grid-cols-12 gap-10 border-b border-fiyma-taupe/20">
-          
-          {/* Left: Thumbnail Selector + Main Image */}
-          <div className="lg:col-span-7 flex flex-col md:flex-row gap-4">
-            {/* Thumbnails vertical stack */}
-            <div className="flex md:flex-col gap-3 order-2 md:order-1 overflow-x-auto md:overflow-visible">
-              {[1, 2, 3, 4, 5].map((thumb) => (
-                <div key={thumb} className="w-16 h-20 bg-fiyma-taupe/20 border border-fiyma-taupe/40 shrink-0 cursor-pointer flex items-center justify-center text-[10px] text-fiyma-taupe italic">
-                  [Thumb {thumb}]
-                </div>
-              ))}
-            </div>
+        {/* Interactive Product Detail */}
+        <ProductDetail product={productData} />
 
-            {/* Main Image Viewer */}
-            <div className="relative flex-1 h-[450px] md:h-[550px] bg-fiyma-taupe/20 border border-fiyma-taupe/30 flex items-center justify-center text-fiyma-taupe italic order-1 md:order-2">
-              <span>[ Main Product Image: The Executive Edit ][cite: 8]</span>
-              <button aria-label="Favorite" className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/90 flex items-center justify-center text-fiyma-espresso hover:text-fiyma-berry shadow-sm transition-colors">
-                ♡
-              </button>
-            </div>
-          </div>
+        {/* Recommendation Section */}
+        {relatedDbProducts.length > 0 && (
+          <section className="px-6 md:px-16 py-16">
+            <h2 className="font-serif text-2xl text-fiyma-espresso mb-8">
+              You May Also Love
+            </h2>
 
-          {/* Right: Product Details & Purchase Form */}
-          <div className="lg:col-span-5 flex flex-col">
-            <h1 className="font-serif text-3xl font-normal text-fiyma-espresso mb-1">The Executive Edit[cite: 8]</h1>
-            <p className="text-xs uppercase tracking-wider text-fiyma-espresso/60 mb-3">Corporate[cite: 8]</p>
-            <p className="text-xl font-serif font-bold text-fiyma-espresso mb-4">N185,000[cite: 8]</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-6">
+              {relatedDbProducts.map((item) => {
+                const imgUrl = item.media[0]?.url || "/images/rust1.png";
+                const category =
+                  item.collections[0]?.collection?.name || "Collection";
+                const priceText =
+                  item.priceOnRequest || item.basePrice == null
+                    ? "Price on request"
+                    : `₦${Number(item.basePrice).toLocaleString()}`;
 
-            <p className="text-xs text-fiyma-espresso/80 leading-relaxed mb-6">
-              A tailored set that speaks before you do. Designed for the modern woman who leads with quiet power[cite: 8].
-            </p>
-
-            {/* Features tags */}
-            <div className="flex flex-wrap items-center gap-3 text-xs text-fiyma-espresso/70 mb-6 pb-6 border-b border-fiyma-taupe/30">
-              <span className="flex items-center gap-1">✦ Premium wool blend[cite: 8]</span>
-              <span className="flex items-center gap-1">✦ Fully lined[cite: 8]</span>
-              <span className="flex items-center gap-1">✦ Relaxed fit[cite: 8]</span>
-            </div>
-
-            {/* Select Color */}
-            <div className="mb-6">
-              <label className="block text-xs font-semibold text-fiyma-espresso mb-2">Select Color[cite: 8]</label>
-              <div className="flex items-center gap-3">
-                {colors.map((colorClass, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => setSelectedColor(idx)}
-                    className={`w-7 h-7 rounded-full ${colorClass} transition-all ${
-                      selectedColor === idx ? "ring-2 ring-offset-2 ring-fiyma-berry" : "opacity-80 hover:opacity-100"
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Select Size */}
-            <div className="mb-8">
-              <div className="flex justify-between items-center mb-2">
-                <label className="text-xs font-semibold text-fiyma-espresso">Select Size[cite: 8]</label>
-                <button className="text-[11px] text-fiyma-berry underline hover:text-fiyma-espresso">Size Guide</button>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {sizes.map((size) => (
-                  <button
-                    key={size}
-                    onClick={() => setSelectedSize(size)}
-                    className={`px-4 py-2 text-xs font-medium border transition-all ${
-                      selectedSize === size
-                        ? "bg-fiyma-berry text-white border-fiyma-berry shadow-sm"
-                        : "bg-white/60 text-fiyma-espresso border-fiyma-taupe/40 hover:border-fiyma-berry"
-                    }`}
+                return (
+                  <Link
+                    key={item.id}
+                    href={`/gallery/${item.slug || item.id}`}
+                    className="flex flex-col group cursor-pointer"
                   >
-                    {size}
-                  </button>
-                ))}
-              </div>
+                    <div className="w-full h-72 bg-fiyma-taupe/20 border border-fiyma-taupe/30 relative overflow-hidden mb-3">
+                      <Image
+                        src={imgUrl}
+                        alt={item.name}
+                        fill
+                        sizes="(max-width: 768px) 100vw, 25vw"
+                        className="object-cover group-hover:scale-105 transition-transform duration-500"
+                      />
+                    </div>
+                    <h3 className="font-serif text-sm font-semibold text-fiyma-espresso group-hover:text-fiyma-berry transition-colors">
+                      {item.name}
+                    </h3>
+                    <p className="text-xs text-fiyma-espresso/60 mt-0.5">
+                      {category} ·{" "}
+                      <span className="font-medium text-fiyma-espresso">
+                        {priceText}
+                      </span>
+                    </p>
+                  </Link>
+                );
+              })}
             </div>
+          </section>
+        )}
 
-            {/* Accordions / Dropdowns */}
-            <div className="space-y-3 mb-8 text-xs font-medium border-t border-fiyma-taupe/30 pt-6">
-              {["Size Guide", "Fabric & Care", "Production & Delivery", "Customization"].map((section) => (
-                <div key={section} className="flex justify-between items-center py-2.5 border-b border-fiyma-taupe/30 cursor-pointer hover:text-fiyma-berry">
-                  <span>{section}[cite: 8]</span>
-                  <span>+</span>
-                </div>
-              ))}
-            </div>
-
-            {/* Action Buttons */}
-            <div className="space-y-3">
-              <button className="w-full bg-fiyma-berry hover:bg-fiyma-berry/90 text-white text-xs uppercase tracking-wider py-3.5 transition-all shadow-md">
-                Replicate This Design →[cite: 8]
-              </button>
-              <button className="w-full bg-white/70 hover:bg-white text-fiyma-espresso border border-fiyma-taupe/50 text-xs uppercase tracking-wider py-3.5 transition-all">
-                Enquire About This Piece[cite: 8]
-              </button>
-            </div>
-
-          </div>
-        </section>
-
-        {/* ================= YOU MAY ALSO LOVE ================= */}
-        <section className="px-6 md:px-16 py-16">
-          <h2 className="font-serif text-2xl text-fiyma-espresso mb-8">You May Also Love[cite: 8]</h2>
-          
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-6">
-            {[
-              { title: "The Business Classic", cat: "Corporate", price: "N180,000" },
-              { title: "The Aso Ebi Muse", cat: "Aso Ebi", price: "Price on request" },
-              { title: "The Weekend Edit", cat: "Casual", price: "N90,000" },
-              { title: "The Soft Power", cat: "Corporate", price: "N180,000" },
-            ].map((item, i) => (
-              <div key={i} className="flex flex-col group cursor-pointer">
-                <div className="w-full h-72 bg-fiyma-taupe/20 border border-fiyma-taupe/30 flex items-center justify-center text-fiyma-taupe italic text-xs mb-3">
-                  [ {item.title} ]
-                </div>
-                <h3 className="font-serif text-sm font-semibold text-fiyma-espresso">{item.title}</h3>
-                <p className="text-xs text-fiyma-espresso/60 mt-0.5">
-                  {item.cat} · <span className="font-medium text-fiyma-espresso">{item.price}</span>
-                </p>
-              </div>
-            ))}
-          </div>
-        </section>
-
+        <Footer />
       </div>
     </div>
   );

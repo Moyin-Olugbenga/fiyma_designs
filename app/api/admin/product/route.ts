@@ -1,37 +1,133 @@
-import { NextResponse } from 'next/server';
-import { requireRole } from '../../services/auth/guards';
-import { adminProductCreateSchema } from '@/app/lib/validations/catalog';
-import { UserRole } from '@/app/generated/prisma/enums';
-import { prisma } from '@/app/lib/prisma';
+import { NextResponse } from "next/server";
+import { requireRole } from "../../services/auth/guards";
+import { adminProductCreateSchema } from "@/app/lib/validations/catalog";
+import { ProductStatus, UserRole } from "@/app/generated/prisma/enums";
+import { Prisma } from "@/app/generated/prisma/client";
+import { prisma } from "@/app/lib/prisma";
+import { Permission, requirePermission } from "@/app/lib/permissions";
+
+export async function GET(request: Request) {
+  try {
+    await requireRole([
+      UserRole.STAFF,
+      UserRole.ADMIN,
+      UserRole.SUPER_ADMIN,
+    ]);
+
+    const { searchParams } = new URL(request.url);
+    const search = searchParams.get("q") || "";
+    const status = searchParams.get("status") as ProductStatus | null;
+    const collectionId = searchParams.get("collectionId");
+    const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
+    const limit = Math.min(
+      100,
+      Math.max(1, parseInt(searchParams.get("limit") || "20", 10))
+    );
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.ProductWhereInput = {};
+
+    if (search) {
+      where.OR = [
+        { name: { contains: search, mode: "insensitive" } },
+        { sku: { contains: search, mode: "insensitive" } },
+        { description: { contains: search, mode: "insensitive" } },
+        { fabric: { contains: search, mode: "insensitive" } },
+      ];
+    }
+
+    if (status && Object.values(ProductStatus).includes(status)) {
+      where.status = status;
+    }
+
+    if (collectionId) {
+      where.collections = {
+        some: { collectionId },
+      };
+    }
+
+    const [products, total, groupedCounts] = await Promise.all([
+      prisma.product.findMany({
+        where,
+        include: {
+          media: { orderBy: { sortOrder: "asc" } },
+          variants: true,
+          collections: { include: { collection: true } },
+          _count: { select: { cartItems: true, orderItems: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.product.count({ where }),
+      prisma.product.groupBy({
+        by: ["status"],
+        _count: { _all: true },
+      }),
+    ]);
+
+    const countMap = new Map<ProductStatus, number>();
+    for (const row of groupedCounts) {
+      countMap.set(row.status, row._count._all);
+    }
+
+    return NextResponse.json({
+      products,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+      counts: {
+        active: countMap.get(ProductStatus.ACTIVE) || 0,
+        draft: countMap.get(ProductStatus.DRAFT) || 0,
+        archived: countMap.get(ProductStatus.ARCHIVED) || 0,
+      },
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === "UNAUTHORIZED" || error.message === "FORBIDDEN")
+    ) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+    console.error("Admin list products error:", error);
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500 }
+    );
+  }
+}
 
 export async function POST(request: Request) {
   try {
-    // Enforce role authorization: STAFF, ADMIN, or SUPER_ADMIN required
     const adminUser = await requireRole([
       UserRole.STAFF,
       UserRole.ADMIN,
       UserRole.SUPER_ADMIN,
     ]);
 
+    requirePermission(adminUser, Permission.MANAGE_PRODUCTS);
+
     const body = await request.json();
     const result = adminProductCreateSchema.safeParse(body);
 
     if (!result.success) {
       return NextResponse.json(
-        { error: 'Validation failed', details: result.error.format() },
+        { error: "Validation failed", details: result.error.format() },
         { status: 400 }
       );
     }
 
     const data = result.data;
 
-    // Check if slug or SKU already exists
     const existingSlug = await prisma.product.findUnique({
       where: { slug: data.slug },
     });
     if (existingSlug) {
       return NextResponse.json(
-        { error: 'A product with this slug already exists.' },
+        { error: "A product with this slug already exists." },
         { status: 409 }
       );
     }
@@ -42,13 +138,12 @@ export async function POST(request: Request) {
       });
       if (existingSku) {
         return NextResponse.json(
-          { error: 'A product with this SKU already exists.' },
+          { error: "A product with this SKU already exists." },
           { status: 409 }
         );
       }
     }
 
-    // Create product with nested variants, media, customization options, and collection links
     const newProduct = await prisma.product.create({
       data: {
         name: data.name,
@@ -76,7 +171,7 @@ export async function POST(request: Request) {
           create: data.variants.map((v) => ({
             name: v.name,
             sku: v.sku,
-            attributes: v.attributes,
+            attributes: v.attributes as Prisma.InputJsonValue,
             priceAdjustment: v.priceAdjustment,
             stockQuantity: v.stockQuantity,
             isAvailable: v.isAvailable,
@@ -88,7 +183,7 @@ export async function POST(request: Request) {
             key: opt.key,
             type: opt.type,
             required: opt.required,
-            choices: opt.choices,
+            choices: (opt.choices as Prisma.InputJsonValue) ?? undefined,
             priceAdjustment: opt.priceAdjustment,
             sortOrder: opt.sortOrder,
           })),
@@ -113,18 +208,38 @@ export async function POST(request: Request) {
       },
     });
 
+    await prisma.auditLog.create({
+      data: {
+        actorId: adminUser.id,
+        action: "CREATE_PRODUCT",
+        entityType: "Product",
+        entityId: newProduct.id,
+        changes: {
+          name: newProduct.name,
+          slug: newProduct.slug,
+          status: newProduct.status,
+        },
+      },
+    });
+
     return NextResponse.json(
       {
-        message: 'Product created successfully',
+        message: "Product created successfully",
         product: newProduct,
       },
       { status: 201 }
     );
-  } catch (error: any) {
-    if (error.message === 'UNAUTHORIZED' || error.message === 'FORBIDDEN') {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === "UNAUTHORIZED" || error.message === "FORBIDDEN")
+    ) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
-    console.error('Admin create product error:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    console.error("Admin create product error:", error);
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500 }
+    );
   }
 }

@@ -16,7 +16,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const { firstName, lastName, email, password } = result.data;
+    const { firstName, lastName, email, phone, password } = result.data;
 
     // Check if user already exists
     const existingUser = await prisma.user.findUnique({
@@ -38,6 +38,7 @@ export async function POST(request: Request) {
         firstName,
         lastName,
         email,
+        phone, // Now safely captured and saved
         passwordHash,
         role: UserRole.CUSTOMER,
         status: AccountStatus.ACTIVE,
@@ -63,6 +64,16 @@ export async function POST(request: Request) {
     response.cookies.set({
       name: SESSION_COOKIE_NAME,
       value: token,
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge: SESSION_DURATION_DAYS * 24 * 60 * 60,
+      path: '/',
+    });
+
+    response.cookies.set({
+      name: 'fiyma_role',
+      value: UserRole.CUSTOMER,
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',

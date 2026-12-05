@@ -29,8 +29,12 @@ export async function POST(request: Request, context: RouteContext) {
       return NextResponse.json({ error: 'This quotation has expired.' }, { status: 400 });
     }
 
-    // Verify ownership via inquiry email or customerId
-    if (quote.inquiry.customerId && quote.inquiry.customerId !== user.id) {
+    // Verify ownership via inquiry customerId or matching verified email
+    if (quote.inquiry.customerId) {
+      if (quote.inquiry.customerId !== user.id) {
+        return NextResponse.json({ error: 'Access denied' }, { status: 403 });
+      }
+    } else if (quote.inquiry.email.toLowerCase() !== user.email.toLowerCase()) {
       return NextResponse.json({ error: 'Access denied' }, { status: 403 });
     }
 

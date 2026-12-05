@@ -1,14 +1,31 @@
-import { NextResponse } from 'next/server';
-// import { OrderStatus, PaymentStatus, PaymentProvider, FulfillmentMethod } from '../../../../app/generated/prisma';
-import { cookies } from 'next/headers';
-import crypto from 'crypto';
-import { getCurrentUser } from '../../services/auth/guards';
-import { checkoutInitializeSchema } from '@/app/lib/validations/checkout';
-import { prisma } from '@/app/lib/prisma';
-import { FulfillmentMethod, OrderStatus, PaymentProvider, PaymentStatus } from '@/app/generated/prisma/enums';
-import { initializePaystackTransaction } from '@/app/lib/integrations/paystack';
+import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
+import crypto from "crypto";
+import { getCurrentUser } from "../../services/auth/guards";
+import { checkoutInitializeSchema } from "@/app/lib/validations/checkout";
+import { prisma } from "@/app/lib/prisma";
+import {
+  CartStatus,
+  FulfillmentMethod,
+  OrderStatus,
+  PaymentProvider,
+  PaymentStatus,
+  ProductStatus,
+} from "@/app/generated/prisma/enums";
+import { getDeliveryFeeNgn } from "@/app/lib/config/business";
 
-const GUEST_CART_COOKIE = 'fiymah_guest_cart';
+const GUEST_CART_COOKIE = "fiymah_guest_cart";
+
+const cartInclude = {
+  items: {
+    include: {
+      product: {
+        include: { media: { orderBy: { sortOrder: "asc" as const } } },
+      },
+      variant: true,
+    },
+  },
+} as const;
 
 export async function POST(request: Request) {
   try {
@@ -18,50 +35,104 @@ export async function POST(request: Request) {
 
     const result = checkoutInitializeSchema.safeParse(body);
     if (!result.success) {
-      return NextResponse.json({ error: 'Validation failed', details: result.error.format() }, { status: 400 });
+      return NextResponse.json(
+        { error: "Validation failed", details: result.error.format() },
+        { status: 400 }
+      );
     }
 
     const input = result.data;
 
     // 1. Locate active cart for user or guest
     let cart = null;
+    const guestToken = cookieStore.get(GUEST_CART_COOKIE)?.value;
+
     if (user) {
       cart = await prisma.cart.findFirst({
-        where: { userId: user.id, status: 'ACTIVE' },
-        include: { items: { include: { product: true, variant: true } } },
+        where: { userId: user.id, status: CartStatus.ACTIVE },
+        include: cartInclude,
       });
-    } else {
-      const guestToken = cookieStore.get(GUEST_CART_COOKIE)?.value;
-      const guestTokenHash = guestToken ? crypto.createHash('sha256').update(guestToken).digest('hex') : null;
-      if (guestTokenHash) {
-        cart = await prisma.cart.findUnique({
-          where: { guestTokenHash },
-          include: { items: { include: { product: true, variant: true } } },
-        });
-      }
+    } else if (guestToken) {
+      const guestTokenHash = crypto
+        .createHash("sha256")
+        .update(guestToken)
+        .digest("hex");
+      cart = await prisma.cart.findFirst({
+        where: { guestTokenHash, status: CartStatus.ACTIVE },
+        include: cartInclude,
+      });
     }
 
     if (!cart || cart.items.length === 0) {
-      return NextResponse.json({ error: 'Cart is empty or not found' }, { status: 400 });
+      return NextResponse.json(
+        { error: "Cart is empty or not found" },
+        { status: 400 }
+      );
     }
 
-    // 2. Server-side price calculation & item validation
+    if (
+      input.fulfillmentMethod === FulfillmentMethod.DELIVERY &&
+      !input.shippingAddressSnapshot?.line1
+    ) {
+      return NextResponse.json(
+        { error: "Delivery address is required for delivery orders" },
+        { status: 400 }
+      );
+    }
+
+    // 2. Server-side price calculation, stock & item validation
     let subtotal = 0;
-    let customizationTotal = 0;
-    const orderItemsData: any[] = [];
+    const customizationTotal = 0;
+    const orderItemsData = [];
+    const variantDecrements: Array<{ variantId: string; quantity: number }> = [];
 
     for (const item of cart.items) {
-      if (item.product.status !== 'ACTIVE') {
-        return NextResponse.json({ error: `Product "${item.product.name}" is no longer active.` }, { status: 400 });
+      if (item.product.status !== ProductStatus.ACTIVE) {
+        return NextResponse.json(
+          { error: `Product "${item.product.name}" is no longer active.` },
+          { status: 400 }
+        );
       }
 
-      let baseUnitPrice = Number(item.product.basePrice || 0);
+      if (item.product.priceOnRequest || item.product.basePrice == null) {
+        return NextResponse.json(
+          { error: `Product "${item.product.name}" requires a custom quote.` },
+          { status: 400 }
+        );
+      }
+
+      const baseUnitPrice = Number(item.product.basePrice);
       let variantAdj = 0;
 
       if (item.variantId) {
         if (!item.variant || !item.variant.isAvailable) {
-          return NextResponse.json({ error: `Selected variant for "${item.product.name}" is unavailable.` }, { status: 400 });
+          return NextResponse.json(
+            {
+              error: `Selected variant for "${item.product.name}" is unavailable.`,
+            },
+            { status: 400 }
+          );
         }
+
+        if (
+          item.variant.stockQuantity != null &&
+          item.variant.stockQuantity < item.quantity
+        ) {
+          return NextResponse.json(
+            {
+              error: `Insufficient stock for "${item.product.name}" (${item.variant.name}).`,
+            },
+            { status: 400 }
+          );
+        }
+
+        if (item.variant.stockQuantity != null) {
+          variantDecrements.push({
+            variantId: item.variant.id,
+            quantity: item.quantity,
+          });
+        }
+
         variantAdj = Number(item.variant.priceAdjustment || 0);
       }
 
@@ -69,16 +140,23 @@ export async function POST(request: Request) {
       const lineTotal = unitPrice * item.quantity;
       subtotal += lineTotal;
 
+      const primaryImage =
+        item.product.media.find((m) => m.isPrimary)?.url ||
+        item.product.media[0]?.url ||
+        null;
+
       orderItemsData.push({
         productId: item.productId,
         variantId: item.variantId,
         measurementProfileId: item.measurementProfileId,
         productName: item.product.name,
         productSku: item.variant?.sku || item.product.sku,
-        productImageUrl: item.product.shortDescription, // or fetch primary media
-        variantSnapshot: item.variant ? { name: item.variant.name, attributes: item.variant.attributes } : null,
-        customizationSnapshot: item.selectedOptions,
-        measurementSnapshot: item.customMeasurements,
+        productImageUrl: primaryImage,
+        variantSnapshot: item.variant
+          ? { name: item.variant.name, attributes: item.variant.attributes }
+          : undefined,
+        customizationSnapshot: item.selectedOptions ?? undefined,
+        measurementSnapshot: item.customMeasurements ?? undefined,
         descriptionSnapshot: item.product.shortDescription,
         quantity: item.quantity,
         unitPrice,
@@ -87,13 +165,31 @@ export async function POST(request: Request) {
       });
     }
 
-    const shippingTotal = input.fulfillmentMethod === FulfillmentMethod.DELIVERY ? 5000.00 : 0.00; // Flat or configured rate
+    const shippingTotal =
+      input.fulfillmentMethod === FulfillmentMethod.DELIVERY
+        ? getDeliveryFeeNgn()
+        : 0;
     const grandTotal = subtotal + customizationTotal + shippingTotal;
-    const orderNumber = `FYM-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    const paymentReference = `PAY-${orderNumber}`;
+    const randomSuffix = crypto.randomBytes(4).toString("hex").toUpperCase();
+    const orderNumber = `FYM-${Date.now().toString(36).toUpperCase()}-${randomSuffix}`;
+    const paymentReference = `BANK-${orderNumber}`;
 
-    // 3. Database Transaction: Create Order, Payment record, and status event
+    // 3. Database Transaction: Create Order, Manual Payment record, and convert Cart
     const order = await prisma.$transaction(async (tx) => {
+      for (const dec of variantDecrements) {
+        const updated = await tx.productVariant.updateMany({
+          where: {
+            id: dec.variantId,
+            isAvailable: true,
+            stockQuantity: { gte: dec.quantity },
+          },
+          data: { stockQuantity: { decrement: dec.quantity } },
+        });
+        if (updated.count === 0) {
+          throw new Error("STOCK_CONFLICT");
+        }
+      }
+
       const newOrder = await tx.order.create({
         data: {
           orderNumber,
@@ -104,14 +200,14 @@ export async function POST(request: Request) {
           customerName: input.customerName,
           status: OrderStatus.PENDING_PAYMENT,
           paymentStatus: PaymentStatus.PENDING,
-          currency: 'NGN',
+          currency: "NGN",
           subtotal,
           customizationTotal,
           discountTotal: 0,
           shippingTotal,
           grandTotal,
           fulfillmentMethod: input.fulfillmentMethod,
-          shippingAddress: input.shippingAddressSnapshot || "",
+          shippingAddress: input.shippingAddressSnapshot ?? undefined,
           customerNotes: input.customerNotes,
           items: {
             create: orderItemsData,
@@ -119,7 +215,7 @@ export async function POST(request: Request) {
           statusEvents: {
             create: {
               toStatus: OrderStatus.PENDING_PAYMENT,
-              note: 'Order initialized and awaiting payment.',
+              note: "Order placed for manual bank transfer; awaiting transfer confirmation.",
               actorId: user ? user.id : null,
             },
           },
@@ -129,40 +225,50 @@ export async function POST(request: Request) {
       await tx.payment.create({
         data: {
           orderId: newOrder.id,
-          provider: PaymentProvider.PAYSTACK,
+          provider: PaymentProvider.MANUAL,
           providerReference: paymentReference,
           status: PaymentStatus.PENDING,
           amount: grandTotal,
-          currency: 'NGN',
+          currency: "NGN",
         },
+      });
+
+      await tx.cart.update({
+        where: { id: cart.id },
+        data: { status: CartStatus.CONVERTED },
       });
 
       return newOrder;
     });
 
-    // 4. Initialize Paystack Transaction (convert grandTotal NGN to integer kobo)
-    const amountInKobo = Math.round(grandTotal * 100);
-    const callbackUrl = `${process.env.APP_URL || 'http://localhost:3000'}/checkout/confirmation?order=${order.orderNumber}`;
-
-    const paystackResponse = await initializePaystackTransaction({
-      email: input.email,
-      amountInKobo,
-      reference: paymentReference,
-      callbackUrl,
-      metadata: {
-        orderId: order.id,
-        orderNumber: order.orderNumber,
-      },
-    });
+    if (!user && guestToken) {
+      try {
+        cookieStore.delete(GUEST_CART_COOKIE);
+      } catch {
+        // Ignore
+      }
+    }
 
     return NextResponse.json({
-      message: 'Checkout initialized successfully',
+      message: "Order initialized for manual bank transfer",
       orderNumber: order.orderNumber,
-      authorizationUrl: paystackResponse.authorization_url,
+      redirectUrl: `/checkout/confirmation?order=${encodeURIComponent(
+        order.orderNumber
+      )}&method=bank_transfer`,
       reference: paymentReference,
+      grandTotal,
     });
   } catch (error) {
-    console.error('Checkout initialization error:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    if (error instanceof Error && error.message === "STOCK_CONFLICT") {
+      return NextResponse.json(
+        { error: "One or more selected items are out of stock." },
+        { status: 409 }
+      );
+    }
+    console.error("Checkout initialization error:", error);
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500 }
+    );
   }
 }

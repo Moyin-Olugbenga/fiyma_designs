@@ -1,17 +1,55 @@
 @import "tailwindcss";
 
 @theme {
-  --color-fiyma-plum: #2F081E;
-  --color-fiyma-cream: #FAEEE9;
-  --color-fiyma-berry: #911A4D;
-  --color-fiyma-espresso: #46231A;
-  --color-fiyma-taupe: #CFAE9B;
+  /* Official Brand Palette */
+  --color-fiyma-berry: #911A4D;       /* Primary Brand Accent (CTAs, active states, badges, luxury highlights) */
+  --color-fiyma-berry-hover: #7E1542; /* Deepened Berry for Hover states */
+  --color-fiyma-berry-light: #B32360; /* Highlight Berry */
+  --color-fiyma-berry-tint: #F7E8EF;  /* Subtle tinted berry for soft pill backgrounds */
+  
+  --color-fiyma-cream: #FAEEE9;       /* Primary Light Background Tone */
+  --color-fiyma-cream-light: #FDF9F6; /* Lighter surface tone for cards and modals */
+  
+  --color-fiyma-plum: #2F081E;        /* Dark luxury tone for footers, hero & dark sections */
+  --color-fiyma-plum-light: #440D2D;  /* Rich elevated plum */
+  
+  --color-fiyma-espresso: #46231A;    /* Primary luxury typography & deep contrast */
+  --color-fiyma-espresso-muted: #6B4036; /* Secondary luxury muted text */
+  
+  --color-fiyma-taupe: #CFAE9B;       /* Warm border, dividers & neutral accents */
+  --color-fiyma-taupe-light: #E3D3C7; /* Soft borders */
+  --color-fiyma-taupe-muted: #9C7D6A; /* Subtle accents */
+
+  /* Semantic Brand Aliases */
+  --color-brand-primary: #911A4D;
+  --color-brand-accent: #911A4D;
+  --color-brand-bg: #FAEEE9;
+  --color-brand-surface: #FDF9F6;
+  --color-brand-text: #46231A;
+  --color-brand-border: #CFAE9B;
 }
 
 @layer base {
+  *, ::before, ::after {
+    border-color: var(--color-fiyma-taupe-light);
+  }
+
   body {
     background-color: var(--color-fiyma-cream);
     color: var(--color-fiyma-espresso);
     font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: var(--color-fiyma-berry);
+    color: var(--color-fiyma-cream);
+  }
+
+  /* Form inputs focus ring override */
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: var(--color-fiyma-berry);
   }
 }

@@ -42,6 +42,13 @@ export async function POST(request: Request) {
     }
 
     const token = await createSession(user.id);
+
+    // Determine redirection route based on user role
+    let redirectTo = '/';
+    if (user.role === 'ADMIN' || user.role === 'SUPER_ADMIN' || user.role === 'STAFF') {
+      redirectTo = '/admin/dashboard';
+    }
+
     const response = NextResponse.json(
       {
         message: 'Login successful',
@@ -52,6 +59,7 @@ export async function POST(request: Request) {
           lastName: user.lastName,
           role: user.role,
         },
+        redirectTo,
       },
       { status: 200 }
     );
@@ -59,6 +67,16 @@ export async function POST(request: Request) {
     response.cookies.set({
       name: SESSION_COOKIE_NAME,
       value: token,
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      maxAge: SESSION_DURATION_DAYS * 24 * 60 * 60,
+      path: '/',
+    });
+
+    response.cookies.set({
+      name: 'fiyma_role',
+      value: user.role,
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',

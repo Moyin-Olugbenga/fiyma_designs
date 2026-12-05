@@ -9,6 +9,13 @@ export const productQuerySchema = z.object({
   limit: z.string().default('12').transform((val) => Math.min(50, Math.max(1, parseInt(val, 10) || 12))),
 });
 
+const imageOrUrlSchema = z
+  .string()
+  .refine(
+    (val) => val.startsWith("/") || /^https?:\/\/.+/.test(val),
+    "Must be a valid http/https URL or relative /images/... path"
+  );
+
 export const adminProductCreateSchema = z.object({
   name: z.string().min(1, 'Product name is required').max(150),
   slug: z.string().min(1, 'Slug is required').regex(/^[a-z0-9-]+$/, 'Invalid slug format'),
@@ -48,7 +55,7 @@ export const adminProductCreateSchema = z.object({
   ).default([]),
   media: z.array(
     z.object({
-      url: z.string().url(),
+      url: imageOrUrlSchema,
       alt: z.string().optional().nullable(),
       type: z.nativeEnum(MediaType).default(MediaType.IMAGE),
       sortOrder: z.number().int().default(0),
@@ -61,8 +68,8 @@ export const adminCollectionSchema = z.object({
   name: z.string().min(1, 'Name is required').max(100),
   slug: z.string().min(1).regex(/^[a-z0-9-]+$/),
   description: z.string().optional().nullable(),
-  heroImageUrl: z.string().url().optional().nullable(),
-  mobileHeroImageUrl: z.string().url().optional().nullable(),
+  heroImageUrl: imageOrUrlSchema.optional().nullable(),
+  mobileHeroImageUrl: imageOrUrlSchema.optional().nullable(),
   headline: z.string().optional().nullable(),
   sortOrder: z.number().int().default(0),
   isFeatured: z.boolean().default(false),
